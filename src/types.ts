@@ -16,6 +16,17 @@ export type TextAlignment = 'left' | 'center' | 'right';
 
 export type PrintFormat = 'full-a4' | 'cropped-label';
 
+/**
+ * Normalized crop rectangle in [0..1] relative to the displayed PDF page dimensions.
+ * Matches an image crop tool: drag any corner, edge, or inside the box.
+ */
+export interface CropRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 export interface BannerStyleOptions {
   language: MessageLanguage;
   presetId: PresetId;

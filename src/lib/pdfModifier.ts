@@ -4,6 +4,7 @@ import type {
   BannerPicture,
   BannerStyleOptions,
   BlankArea,
+  CropRect,
   ExtractedPageData,
   TextAlignment,
 } from '../types';
@@ -31,16 +32,21 @@ const RGB_HEART = rgb(190 / 255, 75 / 255, 82 / 255);
  * Computes the cropped banner area height directly below the upper shipping label
  * for the "Cropped label + banner" print format.
  */
+/**
+ * Computes the cropped banner area directly below the user-cropped shipping label.
+ * When `alignedBounds` is provided (e.g. default full-width crop), aligns flush with
+ * the detected Meesho label border edges.
+ */
 export function computeCroppedBannerArea(
-  pageWidth: number,
+  cropWidthPts: number,
   options: Pick<BannerStyleOptions, 'message' | 'secondLine' | 'picture' | 'border'>,
   alignedBounds?: { x: number; width: number }
 ): BlankArea {
-  const fallbackMargin = Math.min(28, Math.max(14, pageWidth * 0.045));
+  const fallbackMargin = Math.min(18, Math.max(6, cropWidthPts * 0.02));
   const x = alignedBounds ? alignedBounds.x : fallbackMargin;
   const width = alignedBounds
-    ? Math.max(120, alignedBounds.width)
-    : Math.max(120, pageWidth - fallbackMargin * 2);
+    ? Math.max(80, alignedBounds.width)
+    : Math.max(80, cropWidthPts - fallbackMargin * 2);
 
   const lineCount =
     options.message
@@ -49,12 +55,17 @@ export function computeCroppedBannerArea(
       .filter(Boolean).length + (options.secondLine.trim() ? 1 : 0);
 
   const pictureExtra = options.picture !== 'none' ? 24 : 0;
-  const borderExtra = options.border !== 'none' ? 20 : 10;
-  const estHeight = Math.max(82, Math.min(185, 36 + lineCount * 15 + pictureExtra + borderExtra));
+  const borderExtra = options.border !== 'none' ? 22 : 10;
+  // Slightly wider safety buffer for narrow custom crops where text wraps onto extra lines
+  const widthWrapBonus = cropWidthPts < 380 ? Math.min(48, Math.round((380 - cropWidthPts) * 0.25)) : 0;
+  const estHeight = Math.max(
+    84,
+    Math.min(220, 38 + lineCount * 15 + pictureExtra + borderExtra + widthWrapBonus)
+  );
 
   return {
     x,
-    y: 12,
+    y: 10,
     width,
     height: estHeight,
     contentBottomY: 0,
@@ -344,7 +355,8 @@ function getAlignedPictureCenterX(
 export async function generateModifiedPdf(
   originalPdfBytes: Uint8Array,
   pagesData: ExtractedPageData[],
-  options: BannerStyleOptions
+  options: BannerStyleOptions,
+  cropRect?: CropRect
 ): Promise<Uint8Array> {
   const srcDoc = await PDFDocument.load(originalPdfBytes.slice(), {
     ignoreEncryption: true,
@@ -388,51 +400,130 @@ export async function generateModifiedPdf(
     let bannerArea: BlankArea;
 
     if (isCropped) {
-      // Preserve upper shipping label crisply as vector embedded PDF page
+      // Preserve user-selected shipping label region crisply as vector embedded PDF page
       const origCrop = srcPage.getCropBox();
       const origRot = ((srcPage.getRotation().angle % 360) + 360) % 360;
-      const labelHeight = Math.max(80, Math.min(data.height, data.labelBottomY));
-      bannerArea = computeCroppedBannerArea(data.width, options, {
-        x: data.blankArea.x,
-        width: data.blankArea.width,
-      });
 
-      const outW = data.width;
-      const outH = labelHeight + bannerArea.height + 24;
+      const effCrop: CropRect = cropRect ?? {
+        left: 0,
+        top: 0,
+        right: 1,
+        bottom: Math.max(0.15, Math.min(1, data.labelBottomY / Math.max(1, data.height))),
+      };
+
+      const cropLeftPts = Math.max(0, Math.min(data.width - 20, effCrop.left * data.width));
+      const cropRightPts = Math.max(cropLeftPts + 20, Math.min(data.width, effCrop.right * data.width));
+      const cropTopPts = Math.max(0, Math.min(data.height - 20, effCrop.top * data.height));
+      const cropBottomPts = Math.max(cropTopPts + 20, Math.min(data.height, effCrop.bottom * data.height));
+
+      const cropW = cropRightPts - cropLeftPts;
+      const cropH = cropBottomPts - cropTopPts;
+
+      // Align banner flush with detected Meesho label borders when crop spans near full width
+      const isFullWidthCrop = effCrop.left <= 0.02 && effCrop.right >= 0.98;
+      bannerArea = computeCroppedBannerArea(
+        cropW,
+        options,
+        isFullWidthCrop
+          ? {
+              x: Math.max(0, data.blankArea.x - cropLeftPts),
+              width: Math.min(cropW, data.blankArea.width),
+            }
+          : undefined
+      );
+
+      // Compute exact tight height for the banner card using actual font metrics
+      const canProbeVector = isMessageWinAnsiSafe(
+        interpolateMessage(options.message, data.customerName),
+        interpolateMessage(options.secondLine, data.customerName)
+      );
+      if (canProbeVector) {
+        const fonts = await ensureFonts();
+        const pickProbe = (bold: boolean, italic: boolean) => {
+          if (bold && italic) return fonts.helveticaBoldOblique;
+          if (bold) return fonts.helveticaBold;
+          if (italic) return fonts.helveticaOblique;
+          return fonts.helvetica;
+        };
+        const probeLayout = computeMessageLayout(
+          options.message,
+          data.customerName,
+          { ...bannerArea, height: 260 },
+          (text, fontSize, bold, italic) => pickProbe(bold, italic).widthOfTextAtSize(text, fontSize),
+          {
+            secondLine: options.secondLine,
+            picture: options.picture,
+            border: options.border,
+          }
+        );
+        if (probeLayout.cardHeight > 0) {
+          bannerArea = { ...bannerArea, height: Math.ceil(probeLayout.cardHeight) + 2 };
+        }
+      }
+
+      const topGap = 10;
+      const bottomGap = 12;
+      const outW = cropW;
+      const outH = cropH + bannerArea.height + topGap + bottomGap;
       targetPage = outDoc.addPage([outW, outH]);
       rawBox = { x: 0, y: 0, width: outW, height: outH };
       rotation = 0;
 
-      // Embed the original upper label region with exact vector quality
+      // Embed the EXACT cropped region with 100% vector quality (barcodes, QR codes, text)
       if (origRot === 0) {
         const embedded = await outDoc.embedPage(srcPage, {
-          left: origCrop.x,
-          right: origCrop.x + origCrop.width,
-          top: origCrop.y + origCrop.height,
-          bottom: origCrop.y + origCrop.height - labelHeight,
+          left: origCrop.x + cropLeftPts,
+          right: origCrop.x + cropRightPts,
+          top: origCrop.y + origCrop.height - cropTopPts,
+          bottom: origCrop.y + origCrop.height - cropBottomPts,
         });
         targetPage.drawPage(embedded, {
           x: 0,
-          y: outH - labelHeight,
-          width: outW,
-          height: labelHeight,
+          y: outH - cropH,
+          width: cropW,
+          height: cropH,
         });
       } else {
-        // Safe fallback for rotated source pages
-        const embedded = await outDoc.embedPage(srcPage);
-        const scale = outW / data.width;
-        targetPage.drawPage(embedded, {
-          x: 0,
-          y: outH - data.height * scale,
-          width: data.width * scale,
-          height: data.height * scale,
+        const p1 = visualToPdfCoords(cropLeftPts, cropTopPts, origCrop, origRot);
+        const p2 = visualToPdfCoords(cropRightPts, cropBottomPts, origCrop, origRot);
+        const embedded = await outDoc.embedPage(srcPage, {
+          left: Math.min(p1.x, p2.x),
+          right: Math.max(p1.x, p2.x),
+          bottom: Math.min(p1.y, p2.y),
+          top: Math.max(p1.y, p2.y),
         });
+        if (origRot === 90) {
+          targetPage.drawPage(embedded, {
+            x: 0,
+            y: outH,
+            width: cropH,
+            height: cropW,
+            rotate: degrees(-90),
+          });
+        } else if (origRot === 180) {
+          targetPage.drawPage(embedded, {
+            x: cropW,
+            y: outH - cropH,
+            width: cropW,
+            height: cropH,
+            rotate: degrees(180),
+          });
+        } else {
+          // 270°
+          targetPage.drawPage(embedded, {
+            x: cropW,
+            y: outH - cropH,
+            width: cropH,
+            height: cropW,
+            rotate: degrees(90),
+          });
+        }
       }
 
-      // Position banner directly beneath the cropped shipping label
+      // Position banner cleanly directly beneath the cropped shipping label
       bannerArea = {
         ...bannerArea,
-        y: labelHeight + 10,
+        y: cropH + topGap,
       };
     } else {
       targetPage = srcPage;

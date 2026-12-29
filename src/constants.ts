@@ -31,7 +31,23 @@ export const FALLBACK_CUSTOMER_NAME = 'Valued Customer';
 
 export const SAMPLE_PREVIEW_NAME = 'Vijendra Singh Bagwan';
 
-export const OUTPUT_FILENAME = 'Ecom-Mitra-Thank-You-Labels.pdf';
+export const OUTPUT_FILENAME_BASE = 'Ecom-Mitra-Thank-You-Labels';
+
+/**
+ * Generates a unique, filesystem-safe download filename with local timestamp
+ * so saved PDFs never overwrite or overlap each other.
+ * Example: Ecom-Mitra-Thank-You-Labels-2026-12-29_22-41-23.pdf
+ */
+export function buildTimestampedFilename(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  const mm = pad(date.getMonth() + 1);
+  const dd = pad(date.getDate());
+  const hh = pad(date.getHours());
+  const min = pad(date.getMinutes());
+  const ss = pad(date.getSeconds());
+  return `${OUTPUT_FILENAME_BASE}-${yyyy}-${mm}-${dd}_${hh}-${min}-${ss}.pdf`;
+}
 
 export const MAX_MESSAGE_LENGTH = 280;
 export const MAX_SECOND_LINE_LENGTH = 100;

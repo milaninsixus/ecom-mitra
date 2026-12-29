@@ -51,7 +51,7 @@ export function PrintFormatCard({ printFormat, onChange }: PrintFormatCardProps)
       <p className="mt-2 text-[11px] leading-relaxed text-stone-500">
         {isFullA4
           ? 'Keeps the whole original page with the invoice, and inserts the Thank You banner in the blank space at the bottom.'
-          : 'Crops cleanly above the Tax Invoice to keep only the shipping label and stamps the Thank You banner directly underneath (ideal for thermal printers).'}
+          : 'Drag the crop box on the preview (just like an image crop tool) to keep the exact label area you want, and stamp the Thank You banner directly underneath.'}
       </p>
     </section>
   );

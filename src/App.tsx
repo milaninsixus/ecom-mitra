@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Download, Heart, ShieldCheck } from 'lucide-react';
-import { DEFAULT_OPTIONS, OUTPUT_FILENAME } from './constants';
+import { DEFAULT_OPTIONS, buildTimestampedFilename } from './constants';
 import { LookAndFeelCard } from './components/LookAndFeelCard';
 import { MessageEditor } from './components/MessageEditor';
 import { PdfPreview } from './components/PdfPreview';
@@ -9,7 +9,15 @@ import { UploadArea } from './components/UploadArea';
 import { analyzePdf } from './lib/pdfAnalyzer';
 import { generateModifiedPdf } from './lib/pdfModifier';
 import { loadSavedOptions, resetSavedOptions, saveOptions } from './lib/storage';
-import type { BannerStyleOptions, ExtractedPageData } from './types';
+import type { BannerStyleOptions, CropRect, ExtractedPageData } from './types';
+
+function computeDefaultCropRect(page?: ExtractedPageData): CropRect {
+  if (!page) {
+    return { left: 0, top: 0, right: 1, bottom: 0.48 };
+  }
+  const bottom = Math.max(0.18, Math.min(0.92, page.labelBottomY / Math.max(1, page.height)));
+  return { left: 0, top: 0, right: 1, bottom };
+}
 
 export function App() {
   const [options, setOptions] = useState<BannerStyleOptions>(() => loadSavedOptions());
@@ -17,6 +25,7 @@ export function App() {
   const [fileName, setFileName] = useState<string | null>(null);
   const [pages, setPages] = useState<ExtractedPageData[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
+  const [cropRect, setCropRect] = useState<CropRect>(() => computeDefaultCropRect());
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressText, setProgressText] = useState<string | null>(null);
@@ -75,6 +84,7 @@ export function App() {
       setFileName(file.name);
       setPages(extractedPages);
       setCurrentIndex(0);
+      setCropRect(computeDefaultCropRect(extractedPages[0]));
     } catch (err) {
       console.error('Failed to process PDF:', err);
       setError(
@@ -86,13 +96,22 @@ export function App() {
     }
   }, []);
 
+  const handleResetCrop = useCallback(() => {
+    setCropRect(computeDefaultCropRect(pages[currentIndex] ?? pages[0]));
+  }, [pages, currentIndex]);
+
   const handleDownload = useCallback(async () => {
     if (!originalPdfBytes || pages.length === 0) return;
 
     setError(null);
     setIsDownloading(true);
     try {
-      const modifiedBytes = await generateModifiedPdf(originalPdfBytes, pages, options);
+      const modifiedBytes = await generateModifiedPdf(
+        originalPdfBytes,
+        pages,
+        options,
+        cropRect
+      );
 
       const blob = new Blob([modifiedBytes.slice().buffer], {
         type: 'application/pdf',
@@ -100,7 +119,7 @@ export function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = OUTPUT_FILENAME;
+      link.download = buildTimestampedFilename();
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -111,7 +130,7 @@ export function App() {
     } finally {
       setIsDownloading(false);
     }
-  }, [originalPdfBytes, pages, options]);
+  }, [originalPdfBytes, pages, options, cropRect]);
 
   const isDefault =
     options.language === DEFAULT_OPTIONS.language &&
@@ -211,6 +230,9 @@ export function App() {
                   pages={pages}
                   currentIndex={currentIndex}
                   options={options}
+                  cropRect={cropRect}
+                  onChangeCropRect={setCropRect}
+                  onResetCrop={handleResetCrop}
                   onChangeIndex={setCurrentIndex}
                 />
 
